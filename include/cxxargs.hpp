@@ -1,5 +1,5 @@
-#ifndef __CXXARGS_H__
-#define __CXXARGS_H__
+#ifndef _CXXARGS_H_
+#define _CXXARGS_H_
 
 /**
  * @file cxxargs.hpp
@@ -20,14 +20,14 @@
 #include <vector>
 #include <functional>
 #include <regex>
+#include <cctype>
+#include <cstdlib>
+#include <type_traits>
 
 
-namespace cxxargs
-{
+namespace cxxargs {
 
-
-namespace helper
-{
+namespace helper {
     /// @brief 去除前面的空字符
     /// @param str 
     /// @return 
@@ -82,6 +82,35 @@ namespace helper
         std::regex pattern("^[-+]?[0-9]*\\.?[0-9]+$"); // 匹配数字的正则表达式
         return std::regex_match(str, pattern);
     }
+
+    /// @brief 检测字符串是否为负数字格式（用于区分负数值和选项）
+    /// @param str 待检测的字符串
+    /// @return 如果是负数字格式返回true，否则返回false
+    /// @note 负数字格式：以 '-' 开头，后面跟着数字（如 -42, -3.14）
+    ///       排除：单独的 '-'，'--'（长选项），以及非数字格式
+    inline bool is_negative_number(std::string const & str)
+    {
+        // 必须至少2个字符（- 加上至少一个数字）
+        if (str.length() < 2 || str[0] != '-') {
+            return false;
+        }
+        
+        // 排除 '--' 这种情况（长选项）
+        if (str.length() == 2 && str[1] == '-') {
+            return false;
+        }
+        
+        // 检查第二个字符是否为数字或小数点（支持 -0.5 这种情况）
+        unsigned char second_char = static_cast<unsigned char>(str[1]);
+        if (!std::isdigit(second_char) && second_char != '.') {
+            return false;
+        }
+        
+        // 使用正则表达式检查整个字符串是否为负数字
+        // 匹配：-42, -3.14, -0.5, -.5 等格式
+        std::regex pattern("^-([0-9]+(\\.[0-9]+)?|\\.[0-9]+)$");
+        return std::regex_match(str, pattern);
+    }
 }
 
 
@@ -102,18 +131,31 @@ public:
 
     //Option() { }
 
+    // 构造函数：接受单个字符串作为默认值（转换为 vector）
     Option(std::string const & mark, std::string const &desc, std::string const & def_value, OptionCheck check)
+        : Option(mark, desc, def_value.empty() ? std::vector<std::string>() : std::vector<std::string>{def_value}, check)
+    {
+    }
+
+    // 构造函数：接受多个字符串作为默认值（统一实现）
+    Option(std::string const & mark, std::string const &desc, std::vector<std::string> const & def_values, OptionCheck check)
     {
         // no arg: -h,--help 
         // one args: -l,--log-level level
         // multi args: -f,--files file...
         origin = helper::trim(mark);
         tip = helper::trim(desc);
-        default_value = def_value;
+        default_values = def_values;
         check_function = check;
 
-        if (default_value.size()){
-            tip += " (default:" + default_value + ")";
+        // 构建默认值显示字符串
+        if (!default_values.empty()) {
+            std::string default_str;
+            for (std::size_t i = 0; i < default_values.size(); ++i) {
+                if (i > 0) default_str += ", ";
+                default_str += "'" + default_values[i] + "'";
+            }
+            tip += " (default: " + default_str + ")";
         }
 
         auto check_key = [](const std::string & key) -> bool {
@@ -156,24 +198,87 @@ public:
         return !values.empty();
     }
 
+
+    /// @brief 转换为布尔值
+    /// 不能只判断values.empty()，因为默认值也可能为true
+    /// 而且可能是带参数的选项，需要处理值：0,1, true, false, yes, no, on, off, 1, 0, 等, 不关心大小写
     bool as_bool() const 
     {
-        // 只要有值，就返回true
+        std::string value_str;
+        if (!values.empty()) {
+            value_str = values[0];
+        } else if (!default_values.empty()) {
+            value_str = default_values[0];  // 非多值参数，只使用第一个成员
+        } else {
+            // 如果没有值和默认值，对于无参数选项，返回 true（选项存在）
+            return !values.empty();
+        }
+        
+        // 去除前后空白字符
+        value_str = helper::trim(value_str);
+        
+        // 转换为小写以便比较（不区分大小写）
+        std::string lower_str;
+        lower_str.reserve(value_str.length());
+        for (char c : value_str) {
+            lower_str += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        
+        // 检查各种 true 值
+        if (lower_str == "true" || lower_str == "1" || lower_str == "yes" || 
+            lower_str == "on" || lower_str == "enable" || lower_str == "enabled") {
+            return true;
+        }
+        
+        // 检查各种 false 值
+        if (lower_str == "false" || lower_str == "0" || lower_str == "no" || 
+            lower_str == "off" || lower_str == "disable" || lower_str == "disabled") {
+            return false;
+        }
+        
+        // 如果无法解析，对于无参数选项，有值就返回 true
+        // 对于带参数的选项，返回 false（无效值视为 false）
         return !values.empty();
     }
 
+    // 转换为浮点数（安全版本，包含异常处理和错误检查）
     double as_number() const 
     {
-        // 将第一个值转换为浮点数
-        // 如果出错，可能会抛出异常
+        std::string value_str;
         if (!values.empty()) {
-            return std::stod(values[0]);
+            value_str = values[0];
+        } else if (!default_values.empty()) {
+            value_str = default_values[0];  // 非多值参数，只使用第一个成员
+        } else {
+            return 0.0;
         }
-        else if (!default_value.empty())
-        {
-            return std::stod(default_value);
+        
+        // 使用 std::strtod 进行更安全的转换（不抛出异常）
+        char* end_ptr = nullptr;
+        double result = std::strtod(value_str.c_str(), &end_ptr);
+        
+        // 检查转换是否成功
+        // end_ptr != value_str.c_str() 确保至少转换了一个字符
+        // *end_ptr == '\0' 确保转换到了字符串末尾
+        if (end_ptr != nullptr && end_ptr != value_str.c_str()) {
+            // 跳过尾随的空白字符
+            while (*end_ptr != '\0' && std::isspace(static_cast<unsigned char>(*end_ptr))) {
+                ++end_ptr;
+            }
+            // 如果到达字符串末尾，说明转换成功
+            if (*end_ptr == '\0') {
+                return result;
+            }
         }
-        return 0.0f;
+        
+        // 如果 strtod 失败（end_ptr == value_str.c_str() 或还有未转换字符），
+        // 尝试使用 std::stod 作为回退（会抛出异常，但我们已经准备好捕获）
+        try {
+            return std::stod(value_str);
+        } catch (const std::exception&) {
+            // 如果都失败了，返回默认值 0.0
+            return 0.0;
+        }
     }
 
     std::string as_string() const 
@@ -181,17 +286,58 @@ public:
         if (!values.empty()) {
             return values[0];
         }
-        return default_value;
+        if (!default_values.empty()) {
+            return default_values[0];  // 非多值参数，只使用第一个成员
+        }
+        return "";
     }
 
-    // 转换为整数
+    // 转换为整数（支持十六进制格式，如 0x12345678）
     int as_integer() const 
-    {        
-        return static_cast<int>(as_number());
+    {
+        std::string value_str;
+        if (!values.empty()) {
+            value_str = values[0];
+        } else if (!default_values.empty()) {
+            value_str = default_values[0];  // 非多值参数，只使用第一个成员
+        } else {
+            return 0;
+        }
+        
+        try {
+            // 使用 std::stoul 自动识别十六进制（0x前缀）和十进制
+            // base=0 表示自动识别：0x/0X 前缀为十六进制，0 前缀为八进制，其他为十进制
+            size_t pos = 0;
+            unsigned long result = std::stoul(value_str, &pos, 0);
+            if (pos != value_str.length()) {
+                // 如果有尾随字符，尝试使用 std::stod 作为回退
+                return static_cast<int>(std::stod(value_str));
+            }
+            return static_cast<int>(result);
+        } catch (const std::exception&) {
+            // 如果解析失败，尝试使用 std::stod 作为回退
+            try {
+                return static_cast<int>(std::stod(value_str));
+            } catch (const std::exception&) {
+                return 0;
+            }
+        }
     }
 
+    /// @brief 转换为字串列表
+    /// @return 
+    /// @note 支持默认值, 而且支持多个默认值"'aaa bbb' 'ddd ddd'"
     std::vector<std::string> const & as_string_list() const
     {
+        // 如果用户提供了值，优先返回用户值
+        if (!values.empty()) {
+            return values;
+        }
+        // 如果没有用户值，返回默认值列表
+        if (!default_values.empty()) {
+            return default_values;
+        }
+        // 都为空时返回 values（空列表）
         return values;
     }
 
@@ -201,7 +347,7 @@ private:
     std::string tip;
     std::vector<std::string> keys;
     std::vector<std::string> values; 
-    std::string default_value;// 默认值  
+    std::vector<std::string> default_values;// 默认值（统一使用 vector）
     OptionCheck check_function = nullptr; 
 
     void dump() const 
@@ -212,7 +358,17 @@ private:
             if (i > 0) std::cout << ",";
             std::cout << keys[i];
         }
-        std::cout << "](" << default_value << "): {";
+        std::cout << "](";
+        
+        // 显示默认值
+        if (!default_values.empty()) {
+            for (std::size_t i = 0; i < default_values.size(); i ++){
+                if (i > 0) std::cout << ", ";
+                std::cout << "'" << default_values[i] << "'";
+            }
+        }
+        
+        std::cout << "): {";
         for (std::size_t i = 0; i < values.size(); i ++){
             if (i > 0) std::cout << ",";
             std::cout << "'" << values[i] << "'";
@@ -267,7 +423,41 @@ public:
     }    
 
 
-    /// @brief 添加一个选项
+    /// @brief 添加一个选项（只有描述，无默认值）
+    /// @param opt_id 选项ID
+    /// @param mark 选项标记，如-h
+    /// @param desc 选项描述
+    /// @return 
+    Parser & option(OptionIdType opt_id, 
+        std::string const & mark, std::string const &desc)
+    {
+        std::string empty_str;
+        Option opt(mark, desc, empty_str, nullptr);
+        if (opt.mode == Option::Mode::Invalid)
+        {
+            exit(1);
+        }
+        options_.insert(std::make_pair(opt_id, opt));
+        return *this;
+    }
+
+    /// @brief 添加一个选项（带默认值）
+    /// @param opt_id 选项ID
+    /// @param mark 选项标记，如-h
+    /// @param desc 选项描述
+    /// @param default_value 默认值 
+    /// @return 
+    template<typename T>
+    typename std::enable_if<!std::is_same<T, std::vector<std::string>>::value, Parser&>::type
+    option(OptionIdType opt_id, 
+        std::string const & mark, std::string const &desc, 
+        T const & default_value)
+    {
+        std::string default_str(default_value);
+        return option(opt_id, mark, desc, default_str, nullptr);
+    }
+
+    /// @brief 添加一个选项（带默认值和检查函数）
     /// @param opt_id 选项ID
     /// @param mark 选项标记，如-h
     /// @param desc 选项描述
@@ -276,7 +466,7 @@ public:
     /// @return 
     Parser & option(OptionIdType opt_id, 
         std::string const & mark, std::string const &desc, 
-        std::string const & default_value = "", OptionCheck check_function = nullptr)
+        std::string const & default_value, OptionCheck check_function)
     {
         Option opt(mark, desc, default_value, check_function);
         if (opt.mode == Option::Mode::Invalid)
@@ -289,17 +479,27 @@ public:
         return *this;
     }
 
-    /// @brief 不想指定默认值，但要检查函数
+
+    /// @brief 添加一个选项（支持多个字符串默认值）
     /// @param opt_id 选项ID
-    /// @param mark 选项标签
-    /// @param desc 选项描述信息
-    /// @param check_function 检查函数
+    /// @param mark 选项标记，如-h
+    /// @param desc 选项描述
+    /// @param default_values 多个默认值
+    /// @param check_function 选项值检查函数
     /// @return 
     Parser & option(OptionIdType opt_id, 
         std::string const & mark, std::string const &desc, 
-        OptionCheck check_function)
+        std::vector<std::string> const & default_values, OptionCheck check_function = nullptr)
     {
-        return option(opt_id, mark, desc, "", check_function);
+        Option opt(mark, desc, default_values, check_function);
+        if (opt.mode == Option::Mode::Invalid)
+        {
+            exit(1);
+        }
+
+        // 插入到数据中
+        options_.insert(std::make_pair(opt_id, opt));
+        return *this;
     }
 
     /// @brief 设置某个选项ID为帮助，它将在检测到这个选项时，打印帮助后退出
@@ -335,6 +535,34 @@ public:
         for (int i = 1; i < argc; i ++){
             std::string arg = argv[i];
             if (arg[0] == '-'){
+                // 如果当前有选项等待参数，且当前参数是负数字，将其视为参数值
+                if (opt_ptr && helper::is_negative_number(arg)){
+                    // 将负数字视为参数值，跳转到 else 分支处理
+                    // 这里我们手动处理参数值，然后继续循环
+                    std::string msg;
+                    if (!opt_ptr->check(arg, msg)){
+                        // 检查失败
+                        if (msg.empty())
+                        {
+                            msg = "Invalid argument(" + arg + ")";
+                        }
+                        std::cout << "***Option('" << opt_ptr->keys[0] << "'): " << msg << std::endl;
+                        std::exit(1); 
+                    }
+
+                    if (opt_ptr->mode == Option::Mode::Single){
+                        // 单值参数，每次将值放到前面
+                        opt_ptr->values.insert(opt_ptr->values.begin(), arg);
+                        // 单值参数仅接收一个值
+                        opt_ptr = nullptr;
+                        opt_args_num = 0;
+                    } else if (opt_ptr->mode == Option::Mode::Multi){
+                        opt_ptr->values.push_back(arg);
+                        opt_args_num ++;
+                    }
+                    continue; // 继续处理下一个参数
+                }
+
                 // 保存值
                 // 出现参数时：
                 // 1.首先要判断上一个参数是否已正常结束：
@@ -522,4 +750,4 @@ private:
 
 } // end cxxargs
 
-#endif // __CXXARGS_H__
+#endif // _CXXARGS_H_

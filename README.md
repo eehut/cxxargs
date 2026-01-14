@@ -27,7 +27,7 @@ enum class OptId {
     Files
 };
 
-int main(int argc, char* argv[]) {
+int main(int argc, const char* argv[]) {
     // 创建解析器
     cxxargs::Parser<OptId> parser("myapp", "My Application", "1.0.0");
     
@@ -35,7 +35,7 @@ int main(int argc, char* argv[]) {
     parser.option(OptId::Help, "-h,--help", "Show help information")
           .option(OptId::Verbose, "-V,--verbose", "Enable verbose mode")
           .option(OptId::Output, "-o,--output file", "Output file name", "output.txt")
-          .option(OptId::Files, "-f,--files file...", "Input files")
+          .option(OptId::Files, "-f,--files file...", "Input files", {"file1.txt", "file2.txt"}) // 多默认值选项
           .set_help(OptId::Help);
     
     // 解析参数

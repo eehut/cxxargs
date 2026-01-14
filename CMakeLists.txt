@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(cxxargs VERSION 0.1.0 LANGUAGES CXX)
+project(cxxargs VERSION 0.2.0 LANGUAGES CXX)
 
 # 设置C++标准
 set(CMAKE_CXX_STANDARD 11)
@@ -13,21 +13,12 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 # 包含目录
 include_directories(${CMAKE_SOURCE_DIR}/include)
 
-# 测试可执行文件
-add_executable(test_cxxargs 
-    test/test_cxxargs.cpp
-)
-
-# 设置编译选项
-if(MSVC)
-    target_compile_options(test_cxxargs PRIVATE /W4)
-else()
-    target_compile_options(test_cxxargs PRIVATE -Wall -Wextra -pedantic)
-endif()
-
-# 添加测试
+# 启用测试（需要在 add_subdirectory 之前调用）
 enable_testing()
-add_test(NAME cxxargs_test COMMAND test_cxxargs)
+
+# 包含子目录的 CMakeLists.txt
+add_subdirectory(example)
+add_subdirectory(test)
 
 # 安装规则（可选）
 install(FILES include/cxxargs.hpp
